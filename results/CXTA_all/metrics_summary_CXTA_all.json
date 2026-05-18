@@ -1,0 +1,21 @@
+{
+  "model1_path": "processed/cxta_models/xgb_cxta_global_tc.pkl",
+  "metrics_model1": {
+    "R2": 0.9945538106234547,
+    "RMSE": 39.39730623545666,
+    "MAE": 16.906222478911044
+  },
+  "model2_path": "processed/cxta_models/nn_cxta_global_tc.keras",
+  "metrics_model2": {
+    "model1": {
+      "R2": 0.9945538106234547,
+      "RMSE": 39.39730623545666,
+      "MAE": 16.906222478911044
+    },
+    "model2": {
+      "R2": 0.9949126454624454,
+      "RMSE": 38.07730136306128,
+      "MAE": 16.536302943167655
+    }
+  }
+}

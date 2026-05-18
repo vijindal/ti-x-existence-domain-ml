@@ -1,0 +1,44 @@
+# Archive — local only
+archive/
+
+# Trained models (too large / reproducible by running training scripts)
+models/
+
+# Word drafts and shortcuts
+*.docx
+*.lnk
+~$*
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.eggs/
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
+.idea/
+
+# Claude internal settings
+.claude/
+
+# Temporary / scratch
+*.tmp
+*.bak
+*.swp
