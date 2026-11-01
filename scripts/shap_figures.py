@@ -85,7 +85,7 @@ def beeswarm(ax, shap_vals, X_raw, labels, cmap="coolwarm"):
     order  = np.argsort(np.mean(np.abs(shap_vals), axis=0))   # low→high (bottom→top)
 
     norm = plt.Normalize(vmin=0, vmax=1)
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = matplotlib.colormaps[cmap]
 
     for row, fi in enumerate(order):
         sv   = shap_vals[:, fi]

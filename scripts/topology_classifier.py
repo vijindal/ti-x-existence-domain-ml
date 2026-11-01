@@ -152,7 +152,10 @@ from pathlib import Path
 from typing import Optional, Dict, List, Tuple, Union
 
 import xgboost as xgb
-from tensorflow.keras.models import load_model as keras_load_model
+try:  # TensorFlow is optional (only needed for the neural-network baseline)
+    from tensorflow.keras.models import load_model as keras_load_model
+except ImportError:
+    keras_load_model = None
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from utils import load_pickle, ensure_dir
 

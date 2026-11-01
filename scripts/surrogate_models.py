@@ -62,11 +62,15 @@ import pickle
 import logging
 import xgboost as xgb
 import numpy as np
-import tensorflow as tf
-from tensorflow.keras.models import Model
-from tensorflow.keras.layers import Input, Dense, Dropout
-from tensorflow.keras.optimizers import Adam
-from tensorflow.keras.callbacks import EarlyStopping
+try:  # TensorFlow is optional: only the neural-network baseline needs it.
+    import tensorflow as tf
+    from tensorflow.keras.models import Model
+    from tensorflow.keras.layers import Input, Dense, Dropout
+    from tensorflow.keras.optimizers import Adam
+    from tensorflow.keras.callbacks import EarlyStopping
+    HAVE_TF = True
+except ImportError:
+    HAVE_TF = False
 from sklearn.model_selection import GridSearchCV
 from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 from utils import ensure_dir
@@ -111,6 +115,71 @@ class XGBoostSurrogate:
         logger.info(f"XGB model saved to {filepath}")
 
 
+# --- XGBoost Quantile Surrogate (native uncertainty) ---
+class XGBoostQuantileSurrogate:
+    """
+    Gradient-boosted quantile regression for native predictive intervals.
+
+    Fits one model per quantile (default 0.05 / 0.50 / 0.95) using XGBoost's
+    `reg:quantileerror` objective, giving a prediction interval from the tree
+    surrogate itself without the stationary-kernel assumption of the GP.
+
+    Intended as an XGBoost-native alternative to the GPR predictive standard
+    deviation used for the three-class topology band (see utils.build_3class_codes).
+    Requires xgboost >= 2.0.
+    """
+
+    def __init__(self, quantiles=(0.05, 0.50, 0.95)):
+        self.quantiles = tuple(quantiles)
+        self.models = {}
+        self.params = None
+
+    def train(self, X_train, y_train, params=None):
+        if params is None:
+            params = {'n_estimators': 200, 'max_depth': 4, 'learning_rate': 0.1}
+        self.params = params
+        for q in self.quantiles:
+            m = xgb.XGBRegressor(
+                objective='reg:quantileerror',
+                quantile_alpha=q,
+                random_state=42,
+                **params,
+            )
+            m.fit(X_train, y_train)
+            self.models[q] = m
+        logger.info(f"XGB quantile models trained for q={self.quantiles}")
+        return self
+
+    def predict(self, X):
+        """Return (lower, median, upper) arrays for the configured quantiles."""
+        qs = sorted(self.quantiles)
+        return tuple(self.models[q].predict(X) for q in qs)
+
+    def predict_mean_std(self, X):
+        """
+        Return (mean, std) with mean = median quantile and std approximated from
+        the central interval width, assuming an approximately Gaussian interval:
+            std ~ (upper - lower) / (2 * z)
+        where z is the standard normal quantile for the outer level.
+        Provided so quantile output can be substituted directly into the existing
+        three-class band machinery.
+        """
+        from scipy.stats import norm
+        qs = sorted(self.quantiles)
+        lo, mid, hi = (self.models[q].predict(X) for q in qs)
+        z = norm.ppf(qs[-1])
+        std = (hi - lo) / (2.0 * z)
+        return mid, np.maximum(std, 0.0)
+
+    def save_model(self, filepath):
+        ensure_dir(os.path.dirname(filepath))
+        with open(filepath, 'wb') as f:
+            pickle.dump({'quantiles': self.quantiles,
+                         'models': self.models,
+                         'params': self.params}, f)
+        logger.info(f"XGB quantile models saved to {filepath}")
+
+
 # --- Neural Net Surrogate ---
 class NeuralNetSurrogate:
     def __init__(self, input_dim, layers=None, dropout_rate=0.2):
@@ -123,6 +192,8 @@ class NeuralNetSurrogate:
         self.history = None
 
     def build_model(self, learning_rate=0.001):
+        if not HAVE_TF:
+            return self
         inputs = Input(shape=(self.input_dim,))
         x = Dense(self.layers[0], activation='relu')(inputs)
         x = Dropout(self.dropout_rate)(x)
@@ -135,6 +206,9 @@ class NeuralNetSurrogate:
         return self
 
     def train(self, X_train, y_train, X_val, y_val, epochs=200, batch_size=32):
+        if not HAVE_TF:
+            logger.info('TensorFlow not installed: skipping neural-network baseline.')
+            return self
         es = EarlyStopping(monitor='val_loss', patience=20, restore_best_weights=True)
         self.history = self.model.fit(
             X_train, y_train, validation_data=(X_val, y_val),
@@ -145,10 +219,14 @@ class NeuralNetSurrogate:
         return self
 
     def predict(self, X):
+        if self.model is None:
+            raise RuntimeError('neural network not trained')
         preds = self.model.predict(X)
         return np.asarray(preds).reshape(-1)
 
     def save_model(self, filepath):
+        if self.model is None:
+            return
         ensure_dir(os.path.dirname(filepath))
         # Keras save: can save to a single .keras file (TF SavedModel dir or HDF5 depending on path)
         try:
@@ -292,5 +370,61 @@ def train_all_models():
                     pass
 
 
+def train_quantile_models():
+    """
+    Train XGBoost quantile surrogates for COPT (global) and CXTA (per element),
+    alongside the existing point-estimate models. Saves to the same directories
+    with an `xgbq_` prefix so nothing existing is overwritten:
+
+        models/copt_models/xgbq_copt_tc.pkl
+        models/per_element/models/xgbq_cxta_<element>_tc.pkl
+
+    Run with:  python surrogate_models.py --quantile
+    """
+    processed_dir = "models"
+    per_element_dir = os.path.join(processed_dir, "per_element")
+    copt_model_dir = os.path.join(processed_dir, "copt_models")
+    per_element_model_dir = os.path.join(per_element_dir, "models")
+    ensure_dir(copt_model_dir)
+    ensure_dir(per_element_model_dir)
+
+    # --- COPT global ---
+    copt_path = os.path.join(processed_dir, "copt_global.pkl")
+    if os.path.exists(copt_path):
+        with open(copt_path, "rb") as f:
+            data = pickle.load(f)
+        logger.info("Training quantile surrogate: COPT global")
+        qm = XGBoostQuantileSurrogate().train(data["X_train"], data["y_train"])
+        qm.save_model(os.path.join(copt_model_dir, "xgbq_copt_tc.pkl"))
+        mean, std = qm.predict_mean_std(data["X_val"])
+        _compute_and_save_metrics(data["y_val"], mean,
+                                  os.path.join(copt_model_dir, "xgbq_copt_tc.pkl"))
+        logger.info(f"COPT global: mean sigma on val = {std.mean():.2f} K")
+    else:
+        logger.warning(f"Missing {copt_path}; skipping COPT quantile models.")
+
+    # --- CXTA per element ---
+    if os.path.exists(per_element_dir):
+        for file in sorted(os.listdir(per_element_dir)):
+            if not (file.startswith("cxta_") and file.endswith("_processed.pkl")):
+                continue
+            element = file[len("cxta_"):-len("_processed.pkl")]
+            with open(os.path.join(per_element_dir, file), "rb") as f:
+                data = pickle.load(f)
+            logger.info(f"Training quantile surrogate: CXTA Ti-{element}")
+            qm = XGBoostQuantileSurrogate().train(data["X_train"], data["y_train"])
+            out = os.path.join(per_element_model_dir, f"xgbq_cxta_{element}_tc.pkl")
+            qm.save_model(out)
+            mean, std = qm.predict_mean_std(data["X_val"])
+            _compute_and_save_metrics(data["y_val"], mean, out)
+            logger.info(f"Ti-{element}: mean sigma on val = {std.mean():.2f} K")
+    else:
+        logger.warning(f"Missing {per_element_dir}; skipping CXTA quantile models.")
+
+
 if __name__ == "__main__":
-    train_all_models()
+    import sys
+    if "--quantile" in sys.argv:
+        train_quantile_models()
+    else:
+        train_all_models()

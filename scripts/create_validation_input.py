@@ -28,7 +28,7 @@ OUTPUT_AUDIT = "data/experimental/validation_audit_log.csv"
 
 SUPPORTED_SYSTEMS = {"Nb-Ti", "Mo-Ti", "Ta-Ti", "V-Ti", "W-Ti"}
 
-PROCESSED_DIR = "../models"
+PROCESSED_DIR = "models"
 
 # Global COPT
 COPT_DATA = f"{PROCESSED_DIR}/copt_global.pkl"
